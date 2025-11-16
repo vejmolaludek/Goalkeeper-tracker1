@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Goalkeeper Tracker – 1. a 2. poločas + graf</title>
+<style>
+  body { font-family: Arial, sans-serif; background:#f4f4f4; padding:20px; color:#222 }
+  h1,h2 { margin:0 0 12px 0 }
+  .container { max-width:980px; margin:0 auto }
+  .half { margin-bottom:26px }
+  .group { background:white; padding:14px; border-radius:12px; margin-bottom:12px; box-shadow:0 4px 12px rgba(0,0,0,0.06); }
+  .param { display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #eee }
+  .param:last-child { border-bottom: 0 }
+  .buttons button { margin-left:6px; padding:6px 10px; font-size:13px; cursor:pointer; border-radius:8px; border:none }
+  .good { background:#4caf50; color:white }
+  .bad { background:#f44336; color:white }
+  .reset-param { background:#888; color:white }
+  .count { font-weight:700 }
+  .toolbar { display:flex; gap:10px; justify-content:center; margin-bottom:14px }
+  .toolbar button { padding:8px 12px; border-radius:8px; border:none; cursor:pointer }
+  .reset-all { background:#333; color:white }
+  .export { background:#0275d8; color:white }
+  .summary { background:white; padding:12px; border-radius:10px; box-shadow:0 4px 12px rgba(0,0,0,0.06); margin-top:10px }
+  .chart-wrap { display:flex; gap:18px; align-items:center; margin-top:12px; flex-wrap:wrap }
+  canvas { background: white; border-radius:8px; box-shadow:0 2px 8px rgba(0,0,0,0.06) }
+  @media (max-width:640px){ .chart-wrap{flex-direction:column} }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Goalkeeper Tracker – Detaily (1. a 2. poločas)</h1>
+  <div class="toolbar">
+    <button id="resetAll" class="reset-all">Reset všech parametrů</button>
+    <button id="exportCsv" class="export">Export CSV</button>
+  </div>
+
+  <div id="app"></div>
+
+  <div class="summary" id="summaryBox">
+    <div id="totalSummary" style="font-weight:700; margin-bottom:8px">Celkový součet: GOOD: 0 / BAD: 0</div>
+    <div class="chart-wrap">
+      <canvas id="pieChart" width="260" height="260"></canvas>
+      <div>
+        <div style="margin-bottom:8px"><strong>Podíl akcí podle skupin</strong></div>
+        <div id="legend"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// PARAMETERS
+const paramsData = [
+  {id:'p1',name:'Chytání ve stoje',group:'Defenziva'},
+  {id:'p2',name:'Chytání v pádech',group:'Defenziva'},
+  {id:'p3',name:'Reflexní zákrok',group:'Defenziva'},
+  {id:'p4',name:'Centrované míče',group:'Defenziva'},
+  {id:'p5',name:'1vs1',group:'Defenziva'},
+  {id:'p6',name:'Sweeping',group:'Defenziva'},
+  {id:'p7',name:'Pokutový kop',group:'Defenziva'},
+  {id:'p8',name:'Rozehrávka rukou',group:'Ofenziva'},
+  {id:'p9',name:'Krátká hra',group:'Ofenziva'},
+  {id:'p10',name:'Střední hra',group:'Ofenziva'},
+  {id:'p11',name:'Dlouhá hra',group:'Ofenziva'},
+  {id:'p12',name:'Odkop od brány',group:'Ofenziva'},
+  {id:'p13',name:'Výkop z ruky',group:'Ofenziva'}
+];
+
+const GROUPS = ['Defenziva','Ofenziva'];
+const STORAGE_KEY = 'gk_tracker_match_v1';
+let state = null;
+
+// load/save
+function load(){
+  try{
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if(!raw) return null;
+    const parsed = JSON.parse(raw);
+    if(!parsed.p1 || !parsed.p2) return null;
+    return parsed;
+  }catch(e){ return null; }
+}
+function save(){ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){console.error(e);} }
+
+// initialize
+function initState(){
+  state = load();
+  if(!state){ state = { p1:{}, p2:{}, records:[] }; }
+  // ensure every param exists in both halves
+  ['p1','p2'].forEach(half=>{
+    paramsData.forEach(p=>{
+      if(!state[half][p.name]) state[half][p.name] = { good:0, bad:0, id:p.id, group:p.group };
+    });
+  });
+  save();
+}
+
+function record(half,paramName,type){
+  state.records.push({half, paramName, type, ts: new Date().toISOString()});
+}
+
+function resetParam(half,paramName){
+  if(!state[half] || !state[half][paramName]) return;
+  state[half][paramName].good = 0;
+  state[half][paramName].bad = 0;
+  save(); render();
+}
+
+function resetAll(){
+  if(!confirm('Opravdu resetovat všechna data?')) return;
+  ['p1','p2'].forEach(half=>{
+    Object.keys(state[half]).forEach(k=>{ state[half][k].good=0; state[half][k].bad=0; });
+  });
+  state.records = [];
+  save(); render();
+}
+
+function exportCsv(){
+  const headers = ['timestamp','half','param','group','type'];
+  const rows = state.records.map(r => [r.ts, r.half, r.paramName, state[r.half][r.paramName].group, r.type]);
+  const csv = [headers, ...rows].map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\n');
+  const blob = new Blob([csv],{type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href=url; a.download='gk_records_'+(new Date()).toISOString().replace(/[:.]/g,'-')+'.csv'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+
+// render
+function render(){
+  const app = document.getElementById('app'); app.innerHTML = '';
+
+  let totalGood = 0, totalBad = 0;
+  const groupTotals = { Defenziva:0, Ofenziva:0 };
+
+  ['p1','p2'].forEach(half=>{
+    const halfTitle = half==='p1' ? '1. poločas' : '2. poločas';
+    const halfWrap = document.createElement('div'); halfWrap.className = 'half';
+    const h2 = document.createElement('h2'); h2.textContent = halfTitle; halfWrap.appendChild(h2);
+
+    GROUPS.forEach(groupName=>{
+      const box = document.createElement('div'); box.className='group';
+      const header = document.createElement('div'); header.style.fontWeight='700'; header.style.marginBottom='8px';
+
+      // compute group totals for this half
+      let groupSum = 0;
+      paramsData.filter(p=>p.group===groupName).forEach(param=>{
+        const s = state[half][param.name];
+        groupSum += (s.good + s.bad);
+      });
+      header.textContent = `${groupName} (celkem: ${groupSum})`;
+      box.appendChild(header);
+
+      paramsData.filter(p=>p.group===groupName).forEach(param=>{
+        const s = state[half][param.name];
+        const paramRow = document.createElement('div'); paramRow.className='param';
+        const left = document.createElement('div');
+        left.innerHTML = `<strong>${param.name}</strong><div class="count">${s.good} dobré / ${s.bad} špatné (celkem: ${s.good + s.bad})</div>`;
+        const right = document.createElement('div'); right.className='buttons';
+
+        const btnGood = document.createElement('button'); btnGood.className='good'; btnGood.textContent='GOOD';
+        btnGood.onclick = ()=>{ s.good++; record(half,param.name,'good'); save(); render(); };
+        const btnBad = document.createElement('button'); btnBad.className='bad'; btnBad.textContent='BAD';
+        btnBad.onclick = ()=>{ s.bad++; record(half,param.name,'bad'); save(); render(); };
+        const btnReset = document.createElement('button'); btnReset.className='reset-param'; btnReset.textContent='RESET';
+        btnReset.onclick = ()=>{ if(confirm('Resetovat tento parametr v tomto poločase?')){ resetParam(half,param.name); } };
+
+        right.appendChild(btnGood); right.appendChild(btnBad); right.appendChild(btnReset);
+        paramRow.appendChild(left); paramRow.appendChild(right);
+        box.appendChild(paramRow);
+      });
+
+      halfWrap.appendChild(box);
+
+      // accumulate group totals overall match
+      paramsData.filter(p=>p.group===groupName).forEach(param=>{
+        const s = state[half][param.name];
+        groupTotals[groupName] += (s.good + s.bad);
+        totalGood += s.good;
+        totalBad += s.bad;
+      });
+    });
+
+    // half total
+    const halfTotal = Object.values(state[half]).reduce((acc,v)=>acc+v.good+v.bad,0);
+    const halfTotalEl = document.createElement('div'); halfTotalEl.style.fontWeight='700'; halfTotalEl.style.marginTop='8px'; halfTotalEl.textContent = `CELKEM (${halfTitle}): ${halfTotal}`;
+    halfWrap.appendChild(halfTotalEl);
+
+    app.appendChild(halfWrap);
+  });
+
+  // overall totals
+  const totalEl = document.getElementById('totalSummary');
+  totalEl.textContent = `Celkový součet: GOOD: ${totalGood} / BAD: ${totalBad} (Vše: ${totalGood + totalBad})`;
+
+  // draw pie chart for Defenziva vs Ofenziva (by total actions)
+  const defActions = groupTotals['Defenziva'] || 0;
+  const ofActions = groupTotals['Ofenziva'] || 0;
+  drawPie(defActions, ofActions);
+}
+
+// simple canvas pie chart
+function drawPie(defCount, offCount){
+  const canvas = document.getElementById('pieChart');
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width; const h = canvas.height; const cx = w/2; const cy = h/2; const r = Math.min(w,h)/2 - 10;
+  ctx.clearRect(0,0,w,h);
+  const total = defCount + offCount;
+  if(total === 0){
+    ctx.fillStyle = '#666'; ctx.font='14px Arial'; ctx.textAlign='center'; ctx.fillText('Žádné akce', cx, cy);
+    document.getElementById('legend').innerHTML = 'Defenziva: 0%<br>Ofenziva: 0%';
+    return;
+  }
+  const defAngle = (defCount/total) * Math.PI * 2;
+  // draw def slice
+  let start = -Math.PI/2;
+  ctx.beginPath(); ctx.moveTo(cx,cy); ctx.arc(cx,cy,r,start,start+defAngle); ctx.closePath(); ctx.fillStyle='#4caf50'; ctx.fill();
+  // draw off slice
+  ctx.beginPath(); ctx.moveTo(cx,cy); ctx.arc(cx,cy,r,start+defAngle,start+Math.PI*2); ctx.closePath(); ctx.fillStyle='#0275d8'; ctx.fill();
+  // draw inner circle for donut
+  ctx.beginPath(); ctx.fillStyle='#fff'; ctx.arc(cx,cy,r*0.55,0,Math.PI*2); ctx.fill();
+  // labels
+  ctx.fillStyle='#222'; ctx.font='bold 16px Arial'; ctx.textAlign='center';
+  const defPct = Math.round((defCount/total)*100);
+  const offPct = 100 - defPct;
+  ctx.fillText(defPct+'%', cx, cy-8);
+  ctx.font='12px Arial'; ctx.fillText('Defenziva', cx, cy+12);
+
+  // legend
+  document.getElementById('legend').innerHTML = `<div style="margin-bottom:6px"><span style="display:inline-block;width:12px;height:12px;background:#4caf50;margin-right:8px"></span>Defenziva: ${defCount} akcí (${defPct}%)</div>` +
+    `<div><span style="display:inline-block;width:12px;height:12px;background:#0275d8;margin-right:8px"></span>Ofenziva: ${offCount} akcí (${offPct}%)</div>`;
+}
+
+// wire buttons
+document.getElementById('resetAll').onclick = resetAll;
+document.getElementById('exportCsv').onclick = exportCsv;
+
+// init & render
+initState();
+render();
+</script>
+</body>
+</html>
